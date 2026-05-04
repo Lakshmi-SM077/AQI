@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AirWatch — Smart Air Quality Monitor</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+<!-- ── Auth Modal ──────────────────────────────────────────────── -->
+<div id="auth-modal" class="modal hidden">
+  <div class="modal-content">
+    <div class="modal-header">
+      <h2 id="auth-title">Login to AirWatch</h2>
+      <button class="modal-close" onclick="closeAuthModal()">✕</button>
+    </div>
+    <form id="auth-form" onsubmit="handleAuth(event)">
+      <div class="form-group">
+        <label for="auth-username">Username</label>
+        <input type="text" id="auth-username" required placeholder="Enter username" />
+      </div>
+      <div class="form-group">
+        <label for="auth-email" id="email-label" style="display:none;">Email</label>
+        <input type="email" id="auth-email" placeholder="Enter email" style="display:none;" />
+      </div>
+      <div class="form-group">
+        <label for="auth-password">Password</label>
+        <input type="password" id="auth-password" required placeholder="Enter password" />
+      </div>
+      <button type="submit" class="btn-primary" id="auth-submit">Login</button>
+    </form>
+    <div class="auth-toggle">
+      <p id="toggle-text">Don't have an account? <a href="#" onclick="toggleAuthMode(event)">Sign up</a></p>
+    </div>
+  </div>
+</div>
+
+<!-- ── Loading Overlay ─────────────────────────────────────────── -->
+<div id="loading-overlay">
+  <div class="loader-ring"></div>
+  <div class="loader-text">Fetching Environmental Data…</div>
+</div>
+
+<!-- ── Toast ───────────────────────────────────────────────────── -->
+<div id="toast" class="toast hidden"></div>
+
+<!-- ══════════════════════════════════════════════════════════════
+     HEADER
+════════════════════════════════════════════════════════════════ -->
+<header class="header">
+  <div class="logo">
+    <div class="logo-icon">🌬️</div>
+    <div class="logo-text">
+      <h1>AirWatch</h1>
+      <p>Real-Time Environmental Monitor</p>
+    </div>
+  </div>
+
+  <div class="search-wrapper">
+    <input
+      id="search-input"
+      class="search-input"
+      type="text"
+      placeholder="Search city… (e.g. Mumbai, Delhi, Chennai)"
+      autocomplete="off"
+    />
+    <button id="search-btn" class="search-btn">🔍</button>
+  </div>
+
+  <div class="header-right">
+    <div class="location-badge">
+      📍 <span id="location-text">Bengaluru, IN</span>
+    </div>
+    <button id="location-btn" class="location-btn" title="Use my current location">🎯</button>
+    <button id="refresh-btn" class="refresh-btn" title="Refresh data">↻</button>
+    
+    <!-- User Profile / Auth Section -->
+    <div id="user-section" class="user-section">
+      <div id="user-profile" style="display:none;" class="user-profile">
+        <span id="user-name" class="user-name">User</span>
+        <button id="logout-btn" class="logout-btn" title="Logout">🚪</button>
+      </div>
+      <button id="login-btn" class="login-btn" style="display:none;" title="Login/Register">👤</button>
+    </div>
+  </div>
+</header>
+
+<!-- ══════════════════════════════════════════════════════════════
+     MAIN DASHBOARD
+════════════════════════════════════════════════════════════════ -->
+<main class="main">
+
+  <!-- Status Bar -->
+  <div class="status-bar">
+    <span class="live-dot">Live data</span>
+    <span id="last-updated" style="color: var(--text-3); font-size:0.75rem;">—</span>
+  </div>
+
+  <!-- ── Row 1: AQI + Weather + Alert ─────────────────────────── -->
+  <div class="row-hero">
+
+    <!-- AQI Card -->
+    <div class="card aqi-card">
+      <div class="card-title"><span>◉</span> Air Quality Index</div>
+
+      <div id="aqi-circle" class="aqi-circle">
+        <div class="aqi-circle-inner">
+          <div id="aqi-value" class="aqi-value">—</div>
+          <div class="aqi-label">AQI</div>
+        </div>
+      </div>
+
+      <div id="aqi-category" class="aqi-category" style="color: var(--good);">Loading…</div>
+      <div class="aqi-sub">Based on PM2.5 concentration · US EPA standard</div>
+
+      <div class="aqi-legend">
+        <div class="legend-item">
+          <span class="legend-color" style="background: var(--good);"></span>
+          <span class="legend-label">0–50</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-color" style="background: var(--moderate);"></span>
+          <span class="legend-label">51–100</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-color" style="background: var(--usg);"></span>
+          <span class="legend-label">101–150</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-color" style="background: var(--unhealthy);"></span>
+          <span class="legend-label">151–200</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-color" style="background: var(--very-unhealthy);"></span>
+          <span class="legend-label">201–300</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-color" style="background: var(--hazardous);"></span>
+          <span class="legend-label">300+</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Weather Card -->
+    <div class="card weather-card">
+      <div class="card-title"><span>☁</span> Current Weather</div>
+      <div class="weather-main">
+        <div id="wx-icon" class="weather-icon">—</div>
+        <div>
+          <div id="wx-temp" class="weather-temp">—°C</div>
+          <div id="wx-desc" class="weather-desc">Loading…</div>
+        </div>
+      </div>
+      <div class="weather-grid">
+        <div class="weather-stat">
+          <span class="weather-stat-icon">💧</span>
+          <div>
+            <div class="weather-stat-label">Humidity</div>
+            <div id="wx-humidity" class="weather-stat-val">—</div>
+          </div>
+        </div>
+        <div class="weather-stat">
+          <span class="weather-stat-icon">💨</span>
+          <div>
+            <div class="weather-stat-label">Wind</div>
+            <div id="wx-wind" class="weather-stat-val">—</div>
+          </div>
+        </div>
+        <div class="weather-stat">
+          <span class="weather-stat-icon">🌡️</span>
+          <div>
+            <div class="weather-stat-label">Feels Like</div>
+            <div id="wx-feels" class="weather-stat-val">—</div>
+          </div>
+        </div>
+        <div class="weather-stat">
+          <span class="weather-stat-icon">🔭</span>
+          <div>
+            <div class="weather-stat-label">Visibility</div>
+            <div id="wx-visibility" class="weather-stat-val">—</div>
+          </div>
+        </div>
+        <div class="weather-stat">
+          <span class="weather-stat-icon">⬆️</span>
+          <div>
+            <div class="weather-stat-label">Pressure</div>
+            <div id="wx-pressure" class="weather-stat-val">—</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Health Alert Card -->
+    <div class="card alert-card">
+      <div class="card-title"><span>⚠</span> Health Alert</div>
+
+      <div id="alert-level" class="alert-level">
+        <div id="alert-dot" class="alert-dot"></div>
+        <div id="alert-level-text" class="alert-level-text">Loading…</div>
+      </div>
+
+      <div id="alert-message" class="alert-message">
+        Fetching current conditions…
+      </div>
+
+      <div id="health-tips" class="health-tips">
+        <!-- Populated by JS -->
+      </div>
+    </div>
+
+  </div><!-- /row-hero -->
+
+  <!-- ── Row 2: Pollutant Breakdown ───────────────────────────── -->
+  <div class="pollutants-grid">
+
+    <!-- PM2.5 -->
+    <div class="pollutant-card">
+      <div class="pollutant-name">PM2.5</div>
+      <div id="poll-pm25-val" class="pollutant-val">—</div>
+      <div id="poll-pm25-unit" class="pollutant-unit">µg/m³</div>
+      <div class="pollutant-bar-wrap">
+        <div id="poll-pm25-bar" class="pollutant-bar" style="width:0%"></div>
+      </div>
+      <div id="poll-pm25-status" class="pollutant-status">—</div>
+    </div>
+
+    <!-- PM10 -->
+    <div class="pollutant-card">
+      <div class="pollutant-name">PM10</div>
+      <div id="poll-pm10-val" class="pollutant-val">—</div>
+      <div id="poll-pm10-unit" class="pollutant-unit">µg/m³</div>
+      <div class="pollutant-bar-wrap">
+        <div id="poll-pm10-bar" class="pollutant-bar" style="width:0%"></div>
+      </div>
+      <div id="poll-pm10-status" class="pollutant-status">—</div>
+    </div>
+
+    <!-- CO -->
+    <div class="pollutant-card">
+      <div class="pollutant-name">Carbon Monoxide</div>
+      <div id="poll-co-val" class="pollutant-val">—</div>
+      <div id="poll-co-unit" class="pollutant-unit">mg/m³</div>
+      <div class="pollutant-bar-wrap">
+        <div id="poll-co-bar" class="pollutant-bar" style="width:0%"></div>
+      </div>
+      <div id="poll-co-status" class="pollutant-status">—</div>
+    </div>
+
+    <!-- NO₂ -->
+    <div class="pollutant-card">
+      <div class="pollutant-name">Nitrogen Dioxide</div>
+      <div id="poll-no2-val" class="pollutant-val">—</div>
+      <div id="poll-no2-unit" class="pollutant-unit">µg/m³</div>
+      <div class="pollutant-bar-wrap">
+        <div id="poll-no2-bar" class="pollutant-bar" style="width:0%"></div>
+      </div>
+      <div id="poll-no2-status" class="pollutant-status">—</div>
+    </div>
+
+    <!-- O₃ -->
+    <div class="pollutant-card">
+      <div class="pollutant-name">Ozone</div>
+      <div id="poll-o3-val" class="pollutant-val">—</div>
+      <div id="poll-o3-unit" class="pollutant-unit">µg/m³</div>
+      <div class="pollutant-bar-wrap">
+        <div id="poll-o3-bar" class="pollutant-bar" style="width:0%"></div>
+      </div>
+      <div id="poll-o3-status" class="pollutant-status">—</div>
+    </div>
+
+    <!-- SO₂ -->
+    <div class="pollutant-card">
+      <div class="pollutant-name">Sulphur Dioxide</div>
+      <div id="poll-so2-val" class="pollutant-val">—</div>
+      <div id="poll-so2-unit" class="pollutant-unit">µg/m³</div>
+      <div class="pollutant-bar-wrap">
+        <div id="poll-so2-bar" class="pollutant-bar" style="width:0%"></div>
+      </div>
+      <div id="poll-so2-status" class="pollutant-status">—</div>
+    </div>
+
+  </div><!-- /pollutants-grid -->
+
+  <!-- ── Row 3: 24h Forecast + Disease Recs ───────────────────── -->
+  <div class="row-analysis">
+
+    <!-- 24h Forecast Chart -->
+    <div class="forecast-card">
+      <div class="forecast-header">
+        <div class="card-title" style="margin:0"><span>📈</span> 24-Hour AQI Forecast</div>
+        <div class="forecast-legend">
+          <span><span class="legend-dot" style="background:#00c8ff"></span>AQI</span>
+          <span><span class="legend-dot" style="background:rgba(255,145,0,0.7)"></span>PM2.5</span>
+        </div>
+      </div>
+
+      <div class="chart-wrap">
+        <canvas id="forecast-chart"></canvas>
+      </div>
+
+      <div class="chart-zones" style="margin-top: 10px;">
+        <span class="zone-tag" style="background:var(--good-dim); color:var(--good)">0–50 Good</span>
+        <span class="zone-tag" style="background:var(--moderate-dim); color:var(--moderate)">51–100 Moderate</span>
+        <span class="zone-tag" style="background:var(--usg-dim); color:var(--usg)">101–150 Sensitive</span>
+        <span class="zone-tag" style="background:var(--unhealthy-dim); color:var(--unhealthy)">151–200 Unhealthy</span>
+        <span class="zone-tag" style="background:var(--very-unhealthy-dim); color:var(--very-unhealthy)">201+ Very Unhealthy</span>
+      </div>
+    </div>
+
+    <!-- Disease Recommendations -->
+    <div class="card disease-card">
+      <div class="card-title"><span>🏥</span> Respiratory Health Guide</div>
+
+      <div class="disease-tabs">
+        <button class="disease-tab active" data-disease="asthma">🫁 Asthma</button>
+        <button class="disease-tab" data-disease="copd">🫀 COPD</button>
+        <button class="disease-tab" data-disease="bronchitis">💨 Bronchitis</button>
+        <button class="disease-tab" data-disease="allergy">🤧 Allergies</button>
+        <button class="disease-tab" data-disease="general">👤 General</button>
+      </div>
+
+      <div id="disease-recs" class="disease-content">
+        <!-- Populated by JS -->
+      </div>
+    </div>
+
+  </div><!-- /row-analysis -->
+
+</main>
+
+<!-- ══════════════════════════════════════════════════════════════
+     CHATBOT
+════════════════════════════════════════════════════════════════ -->
+
+<!-- FAB Button -->
+<button id="chat-fab" class="chat-fab" title="Chat with AIRA">🤖</button>
+
+<!-- Chat Panel -->
+<div id="chat-panel" class="chat-panel">
+  <div class="chat-header">
+    <div class="chat-avatar">🤖</div>
+    <div class="chat-header-info">
+      <h3>AIRA</h3>
+      <p>● Online · Air & Health Assistant</p>
+    </div>
+    <button id="chat-close" class="chat-close">✕</button>
+  </div>
+
+  <div id="chat-messages" class="chat-messages">
+    <!-- Messages appended by JS -->
+  </div>
+
+  <!-- Quick suggestions -->
+  <div class="chat-suggestions">
+    <button class="suggest-btn">Is it safe to exercise today?</button>
+    <button class="suggest-btn">Tips for asthma patients</button>
+    <button class="suggest-btn">Should I wear a mask?</button>
+    <button class="suggest-btn">What causes today's AQI?</button>
+  </div>
+
+  <div class="chat-input-row">
+    <input
+      id="chat-input"
+      class="chat-input"
+      type="text"
+      placeholder="Ask about air quality or health…"
+      autocomplete="off"
+    />
+    <button id="chat-send" class="chat-send">➤</button>
+  </div>
+</div>
+
+<!-- ── Scripts ─────────────────────────────────────────────────── -->
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
