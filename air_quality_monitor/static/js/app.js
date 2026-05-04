@@ -157,23 +157,27 @@ async function fetchAll() {
   showLoading(true);
   try {
     const [aqData, wxData, fcData] = await Promise.all([
-      fetch(`/api/air-quality?lat=${state.lat}&lon=${state.lon}`).then(r => r.json()),
-      fetch(`/api/weather?lat=${state.lat}&lon=${state.lon}`).then(r => r.json()),
-      fetch(`/api/forecast?lat=${state.lat}&lon=${state.lon}`).then(r => r.json()),
+      fetchApiJson(`/api/air-quality?lat=${state.lat}&lon=${state.lon}`),
+      fetchApiJson(`/api/weather?lat=${state.lat}&lon=${state.lon}`),
+      fetchApiJson(`/api/forecast?lat=${state.lat}&lon=${state.lon}`),
     ]);
 
     state.currentData = aqData;
     state.weatherData = wxData;
     state.forecastData = fcData;
 
-    const comp = aqData?.list?.[0]?.components || {};
-    const pm25 = comp.pm2_5 || 0;
-    state.currentAQI = calcAQI(pm25);
+    const comp = aqData?.list?.[0]?.components;
+    state.currentAQI = comp ? calcAQI(comp.pm2_5 || 0) : null;
 
     renderAll();
     updateLastUpdated();
   } catch (err) {
-    showToast("⚠️ Failed to load data. Check your connection.");
+    state.currentData = null;
+    state.weatherData = null;
+    state.forecastData = null;
+    state.currentAQI = null;
+    renderAll();
+    showToast(`⚠️ ${err.message}`);
     console.error(err);
   } finally {
     showLoading(false);
@@ -182,8 +186,7 @@ async function fetchAll() {
 
 async function searchCity(city) {
   try {
-    const data = await fetch(`/api/geocode?city=${encodeURIComponent(city)}`).then(r => r.json());
-    if (data.error) { showToast("City not found. Try a different name."); return; }
+    const data = await fetchApiJson(`/api/geocode?city=${encodeURIComponent(city)}`);
     state.lat = data.lat;
     state.lon = data.lon;
     state.city = data.name;
@@ -191,7 +194,7 @@ async function searchCity(city) {
     document.getElementById("location-text").textContent = `${data.name}, ${data.country}`;
     await fetchAll();
   } catch (e) {
-    showToast("Geocoding failed. Please try again.");
+    showToast(`⚠️ ${e.message}`);
   }
 }
 
@@ -223,15 +226,9 @@ async function detectLiveLocation() {
         state.lon = longitude;
         
         // Reverse geocode to get city name
-        const geoData = await fetch(`/api/reverse-geocode?lat=${latitude}&lon=${longitude}`).then(r => r.json());
-        
-        if (!geoData.error) {
-          state.city = geoData.name;
-          state.country = geoData.country;
-        } else {
-          state.city = "Current Location";
-          state.country = "";
-        }
+        const geoData = await fetchApiJson(`/api/reverse-geocode?lat=${latitude}&lon=${longitude}`);
+        state.city = geoData.name;
+        state.country = geoData.country;
         
         document.getElementById("location-text").textContent = state.country 
           ? `${state.city}, ${state.country}` 
@@ -287,7 +284,18 @@ function renderAll() {
 
 // ── AQI Gauge ───────────────────────────────────────────────────
 function renderAQIGauge() {
-  const aqi = state.currentAQI || 0;
+  if (state.currentAQI == null) {
+    const valEl = document.getElementById("aqi-value");
+    const catEl = document.getElementById("aqi-category");
+    if (valEl) valEl.textContent = "—";
+    if (catEl) {
+      catEl.textContent = "Unavailable";
+      catEl.style.color = "var(--text-muted)";
+    }
+    return;
+  }
+
+  const aqi = state.currentAQI;
   const cat = aqiCategory(aqi);
 
   // Update AQI circle with color class
@@ -313,6 +321,20 @@ function renderAQIGauge() {
 
 // ── Pollutant Cards ─────────────────────────────────────────────
 function renderPollutants() {
+  if (!state.currentData?.list?.[0]?.components) {
+    ["pm25", "pm10", "co", "no2", "o3", "so2"].forEach((key) => {
+      const valEl = document.getElementById(`poll-${key}-val`);
+      const barEl = document.getElementById(`poll-${key}-bar`);
+      const statusEl = document.getElementById(`poll-${key}-status`);
+      if (valEl) valEl.textContent = "—";
+      if (barEl) barEl.style.width = "0%";
+      if (statusEl) {
+        statusEl.textContent = "Unavailable";
+        statusEl.style.color = "var(--text-muted)";
+      }
+    });
+    return;
+  }
   const comp = state.currentData?.list?.[0]?.components || {};
   const pollutants = [
     { key: "pm25",  val: comp.pm2_5  || 0 },
@@ -344,7 +366,17 @@ function renderPollutants() {
 // ── Weather ─────────────────────────────────────────────────────
 function renderWeather() {
   const w = state.weatherData;
-  if (!w || w.cod === "404") return;
+  if (!w || !w.main) {
+    setText("wx-icon", "—");
+    setText("wx-temp", "—");
+    setText("wx-desc", "Unavailable");
+    setText("wx-humidity", "—");
+    setText("wx-wind", "—");
+    setText("wx-feels", "—");
+    setText("wx-pressure", "—");
+    setText("wx-visibility", "—");
+    return;
+  }
 
   const icon = WEATHER_ICONS[w.weather?.[0]?.icon] || "🌡️";
   const temp = Math.round(w.main?.temp || 0);
@@ -367,7 +399,19 @@ function renderWeather() {
 
 // ── Health Alert ────────────────────────────────────────────────
 function renderHealthAlert() {
-  const aqi = state.currentAQI || 0;
+  if (state.currentAQI == null) {
+    const textEl = document.getElementById("alert-level-text");
+    const msgEl = document.getElementById("alert-message");
+    const tips = document.getElementById("health-tips");
+    if (textEl) {
+      textEl.textContent = "Unavailable";
+      textEl.style.color = "var(--text-muted)";
+    }
+    if (msgEl) msgEl.textContent = "Live air quality data is unavailable right now.";
+    if (tips) tips.innerHTML = "";
+    return;
+  }
+  const aqi = state.currentAQI;
   const cat = aqiCategory(aqi);
 
   const alertEl = document.getElementById("alert-level");
@@ -411,7 +455,13 @@ let forecastChart = null;
 
 function renderForecastChart() {
   const list = state.forecastData?.list || [];
-  if (!list.length) return;
+  if (!list.length) {
+    if (forecastChart) {
+      forecastChart.destroy();
+      forecastChart = null;
+    }
+    return;
+  }
 
   const labels = list.map((item, i) => {
     const d = new Date(item.dt * 1000);
@@ -515,7 +565,7 @@ function renderForecastChart() {
 
 // ── Disease Recommendations ─────────────────────────────────────
 function renderDiseaseRecs() {
-  const recs = getDiseaseRecs(state.activeDisease, state.currentAQI || 50);
+  const recs = getDiseaseRecs(state.activeDisease, state.currentAQI ?? 50);
   const container = document.getElementById("disease-recs");
   if (!container) return;
 
@@ -585,7 +635,7 @@ async function sendChat(text) {
   const aqi_context = {
     city: state.city,
     aqi: state.currentAQI,
-    category: aqiCategory(state.currentAQI || 0).label,
+    category: state.currentAQI == null ? "Unavailable" : aqiCategory(state.currentAQI).label,
     pm25: (comp.pm2_5 || 0).toFixed(1),
     pm10: (comp.pm10  || 0).toFixed(1),
     co:   (comp.co    || 0).toFixed(1),
@@ -615,6 +665,21 @@ async function sendChat(text) {
 function setText(id, val) {
   const el = document.getElementById(id);
   if (el) el.textContent = val;
+}
+
+async function fetchApiJson(url) {
+  const res = await fetch(url);
+  const data = await res.json();
+
+  if (!res.ok) {
+    throw new Error(data.error || data.message || `Request failed (${res.status})`);
+  }
+
+  if (data?.error) {
+    throw new Error(data.error);
+  }
+
+  return data;
 }
 
 function showLoading(show) {

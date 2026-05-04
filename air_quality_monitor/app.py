@@ -10,13 +10,19 @@ from flask_login import LoginManager, UserMixin, login_user, logout_user, login_
 from werkzeug.security import generate_password_hash, check_password_hash
 import requests
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(Path(__file__).with_name(".env"))
 
 app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///airwatch.db'
+database_url = os.environ.get("DATABASE_URL", "").strip()
+if database_url.startswith("postgres://"):
+    database_url = database_url.replace("postgres://", "postgresql://", 1)
+
+app.config['SQLALCHEMY_DATABASE_URI'] = database_url or 'sqlite:///airwatch.db'
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-production')
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
 db = SQLAlchemy(app)
 login_manager = LoginManager()
@@ -27,7 +33,37 @@ CORS(app)
 
 OWM_API_KEY = os.environ.get("OWM_API_KEY", "")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
-BASE_URL = "http://api.openweathermap.org"
+BASE_URL = "https://api.openweathermap.org"
+
+
+def openweather_get(path, **params):
+    """Fetch JSON from OpenWeather and normalize error handling."""
+    if not OWM_API_KEY:
+        return {
+            "error": (
+                "OpenWeather API key is missing. Add OWM_API_KEY to "
+                "air_quality_monitor/.env and restart the server."
+            )
+        }, 503
+
+    params["appid"] = OWM_API_KEY
+    url = f"{BASE_URL}{path}"
+
+    try:
+        response = requests.get(url, params=params, timeout=10)
+        data = response.json()
+    except requests.exceptions.Timeout:
+        return {"error": "OpenWeather request timed out. Please try again."}, 504
+    except requests.exceptions.RequestException as e:
+        return {"error": f"OpenWeather request failed: {str(e)}"}, 502
+    except ValueError:
+        return {"error": "OpenWeather returned an invalid response."}, 502
+
+    if not response.ok:
+        message = data.get("message", "OpenWeather request failed.")
+        return {"error": message, "cod": data.get("cod", response.status_code)}, response.status_code
+
+    return data, 200
 
 # ─────────────────────────────────────────────
 # Database Models
@@ -45,6 +81,10 @@ class User(UserMixin, db.Model):
 
     def check_password(self, password):
         return check_password_hash(self.password, password)
+
+
+with app.app_context():
+    db.create_all()
 
 
 @login_manager.user_loader
@@ -132,20 +172,18 @@ def index():
 def geocode():
     """Convert city name to lat/lon coordinates."""
     city = request.args.get("city", "Bangalore")
-    url = f"{BASE_URL}/geo/1.0/direct?q={city}&limit=1&appid={OWM_API_KEY}"
-    try:
-        res = requests.get(url, timeout=10).json()
-        if res:
-            return jsonify({
-                "lat": res[0]["lat"],
-                "lon": res[0]["lon"],
-                "name": res[0].get("name", city),
-                "country": res[0].get("country", ""),
-                "state": res[0].get("state", "")
-            })
-        return jsonify({"error": "City not found"}), 404
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    res, status = openweather_get("/geo/1.0/direct", q=city, limit=1)
+    if status != 200:
+        return jsonify(res), status
+    if res:
+        return jsonify({
+            "lat": res[0]["lat"],
+            "lon": res[0]["lon"],
+            "name": res[0].get("name", city),
+            "country": res[0].get("country", ""),
+            "state": res[0].get("state", "")
+        })
+    return jsonify({"error": "City not found"}), 404
 
 
 @app.route("/api/reverse-geocode")
@@ -157,20 +195,18 @@ def reverse_geocode():
     if not lat or not lon:
         return jsonify({"error": "Missing lat/lon parameters"}), 400
     
-    url = f"{BASE_URL}/geo/1.0/reverse?lat={lat}&lon={lon}&limit=1&appid={OWM_API_KEY}"
-    try:
-        res = requests.get(url, timeout=10).json()
-        if res:
-            return jsonify({
-                "lat": float(lat),
-                "lon": float(lon),
-                "name": res[0].get("name", "Unknown Location"),
-                "country": res[0].get("country", ""),
-                "state": res[0].get("state", "")
-            })
-        return jsonify({"error": "Location not found"}), 404
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    res, status = openweather_get("/geo/1.0/reverse", lat=lat, lon=lon, limit=1)
+    if status != 200:
+        return jsonify(res), status
+    if res:
+        return jsonify({
+            "lat": float(lat),
+            "lon": float(lon),
+            "name": res[0].get("name", "Unknown Location"),
+            "country": res[0].get("country", ""),
+            "state": res[0].get("state", "")
+        })
+    return jsonify({"error": "Location not found"}), 404
 
 
 @app.route("/api/air-quality")
@@ -178,12 +214,8 @@ def air_quality():
     """Fetch current air pollution data."""
     lat = request.args.get("lat", "12.9716")
     lon = request.args.get("lon", "77.5946")
-    url = f"{BASE_URL}/data/2.5/air_pollution?lat={lat}&lon={lon}&appid={OWM_API_KEY}"
-    try:
-        res = requests.get(url, timeout=10).json()
-        return jsonify(res)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    res, status = openweather_get("/data/2.5/air_pollution", lat=lat, lon=lon)
+    return jsonify(res), status
 
 
 @app.route("/api/weather")
@@ -191,12 +223,8 @@ def weather():
     """Fetch current weather data."""
     lat = request.args.get("lat", "12.9716")
     lon = request.args.get("lon", "77.5946")
-    url = f"{BASE_URL}/data/2.5/weather?lat={lat}&lon={lon}&appid={OWM_API_KEY}&units=metric"
-    try:
-        res = requests.get(url, timeout=10).json()
-        return jsonify(res)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    res, status = openweather_get("/data/2.5/weather", lat=lat, lon=lon, units="metric")
+    return jsonify(res), status
 
 
 @app.route("/api/forecast")
@@ -204,15 +232,13 @@ def forecast():
     """Fetch 24-hour air quality forecast."""
     lat = request.args.get("lat", "12.9716")
     lon = request.args.get("lon", "77.5946")
-    url = f"{BASE_URL}/data/2.5/air_pollution/forecast?lat={lat}&lon={lon}&appid={OWM_API_KEY}"
-    try:
-        res = requests.get(url, timeout=10).json()
-        # Limit to next 24 hourly data points
-        if "list" in res:
-            res["list"] = res["list"][:24]
-        return jsonify(res)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    res, status = openweather_get("/data/2.5/air_pollution/forecast", lat=lat, lon=lon)
+    if status != 200:
+        return jsonify(res), status
+    # Limit to next 24 hourly data points
+    if "list" in res:
+        res["list"] = res["list"][:24]
+    return jsonify(res)
 
 
 @app.route("/api/chat", methods=["POST"])
@@ -292,12 +318,13 @@ Your role:
 # ─────────────────────────────────────────────
 
 if __name__ == "__main__":
-    with app.app_context():
-        db.create_all()  # Create database tables if they don't exist
-    
     print("=" * 50)
     print("  Air Quality Monitor — starting on :5000")
     print("  OpenRouter Chatbot (Tencent Hy3) enabled")
     print("  Login system active")
     print("=" * 50)
-    app.run(debug=True, port=5000, host="0.0.0.0")
+    app.run(
+        debug=os.environ.get("FLASK_DEBUG", "").lower() in {"1", "true", "yes"},
+        port=int(os.environ.get("PORT", 5000)),
+        host="0.0.0.0",
+    )
